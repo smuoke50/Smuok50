@@ -1,0 +1,66 @@
+name: Build Masareef iOS IPA
+
+on:
+  push:
+    branches: [main, claude/mobile-app-installation-a1j3mk]
+    paths: ["ios-masareef/**", ".github/workflows/build-ios-masareef.yml"]
+  pull_request:
+    paths: ["ios-masareef/**", ".github/workflows/build-ios-masareef.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ios-masareef-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Core tests (parser, summary, storage)
+        run: cd ios-masareef/MasareefCore && swift test
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd ios-masareef && xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          set -o pipefail
+          cd ios-masareef
+          xcodebuild -project Masareef.xcodeproj -scheme Masareef -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" \
+            || { tail -80 build.log; exit 1; }
+          test -d build/Build/Products/Release-iphoneos/Masareef.app
+
+      - name: Package IPA
+        run: |
+          cd ios-masareef
+          rm -rf Payload && mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Masareef.app Payload/
+          zip -qry masareef.ipa Payload
+          ls -la masareef.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: masareef-ipa
+          path: ios-masareef/masareef.ipa
+
+      - name: Publish IPA to release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create masareef-ios ios-masareef/masareef.ipa --target "$GITHUB_SHA" \
+            --title "مصاريفي للآيفون — آخر نسخة" \
+            --notes "نزّل masareef.ipa وثبّته عبر SideStore أو AltStore، ثم اضبط أتمتة الرسائل من زر ؟ داخل التطبيق." \
+            || gh release upload masareef-ios ios-masareef/masareef.ipa --clobber
